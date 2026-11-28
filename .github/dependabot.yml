@@ -1,5 +1,6 @@
 # Dependabot configuration:
-# - only security updates, thus number of PRs limited to 0
+# - cargo: only security updates, thus number of PRs limited to 0
+# - github-actions: version updates, grouped into a single monthly PR
 #
 version: 2
 updates:
@@ -9,3 +10,12 @@ updates:
       interval: "monthly"
     # Disable version updates for dependencies
     open-pull-requests-limit: 0
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
