@@ -28,7 +28,7 @@ use crate::shell::*;
 
 const NIX_CONF: &str = formatcp!(
     "experimental-features = nix-command flakes
-extra-nix-path = nixpkgs=github:nixos/nixpkgs/nixos-{}
+extra-nix-path = nixpkgs=https://channels.nixos.org/nixos-{}/nixexprs.tar.xz
 build-users-group =
 sandbox = false
 ",
