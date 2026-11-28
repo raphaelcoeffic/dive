@@ -87,6 +87,9 @@ jobs:
         rc=0; $dive bash -c 'exit 3' || rc=$?
         test $rc -eq 3
         $dive curl -sSf -o /dev/null https://github.com/
+        # sessions remove their pid file on exit
+        pids="$(ls -A ~/.local/state/dive/rootful/pids)"
+        test -z "$pids" || { echo "leaked pid files: $pids"; exit 1; }
         docker rm -f dive-smoke
 
     - name: Upload artifacts - binary
