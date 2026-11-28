@@ -604,7 +604,7 @@ fn user_mount_ns() -> Result<()> {
     }
 }
 
-fn bind_mount_all_dir(base_path: &Path, tmp: &Path) -> Result<()> {
+pub(crate) fn bind_mount_all_dir(base_path: &Path, tmp: &Path) -> Result<()> {
     log::debug!("bind mount all directories");
     for dir in Path::new("/").read_dir()? {
         let path = dir?.path();
