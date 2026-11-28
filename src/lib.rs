@@ -35,6 +35,8 @@ pub const BASE_PACKAGES: &[&str] = &[
     "diffutils",
     "dig",
     "findutils",
+    // locate & updatedb live in a separate output
+    "findutils.locate",
     "gnugrep",
     "gnused",
     "gnutar",
@@ -56,6 +58,8 @@ pub const BASE_PACKAGES: &[&str] = &[
     "strace",
     "tcpdump",
     "util-linux",
+    // mount & umount live in a separate output
+    "util-linux.mount",
     "vim",
     "xz",
     "zsh",

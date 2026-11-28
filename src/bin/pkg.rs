@@ -129,41 +129,85 @@ fn remove_package(name: &str) -> Result<()> {
     dive::nixpkgs::remove_package(name).context("failed to remove package")
 }
 
-fn find_program(name: &str) -> Result<Option<String>> {
+/// All packages providing `name`, in index order (sorted by package name)
+fn find_program(name: &str) -> Result<Vec<String>> {
     let programs = include_bytes!("../assets/programs.csv");
     let mut rdr = csv::Reader::from_reader(programs.as_slice());
     let mut record = csv::StringRecord::new();
+    let mut pkgs = Vec::new();
     while rdr.read_record(&mut record)? {
         debug_assert!(record.len() == 2, "CSV index corrupted");
         match record[0].cmp(name) {
-            std::cmp::Ordering::Equal => {
-                let pkg_name = &record[1];
-                return Ok(Some(pkg_name.to_owned()));
-            }
+            std::cmp::Ordering::Equal => pkgs.push(record[1].to_owned()),
             std::cmp::Ordering::Greater => break,
             _ => continue,
         }
     }
-    Ok(None)
+    Ok(pkgs)
+}
+
+/// Multi-call bundles and library packages: they do provide the program,
+/// but are rarely what one wants to install for it.
+const DEMOTED_PACKAGES: &[&str] =
+    &["klibcShrunk", "libuuid", "toybox", "u-root-cmds", "ubase"];
+
+/// Pick the package to propose for `cmd`, by order of preference:
+/// 1. the package named after the command (wget, ruby),
+/// 2. a package whose name starts with the command (python3 -> python311),
+/// 3. any other top-level package,
+/// 4. nested attributes (graalvmPackages.graalpy) and demoted packages.
+///
+/// Ties keep the index order.
+fn best_candidate<'a>(cmd: &str, candidates: &'a [String]) -> Option<&'a str> {
+    candidates
+        .iter()
+        .min_by_key(|pkg| {
+            if *pkg == cmd {
+                0
+            } else if pkg.contains('.')
+                || DEMOTED_PACKAGES.contains(&pkg.as_str())
+            {
+                3
+            } else if pkg.starts_with(cmd) {
+                1
+            } else {
+                2
+            }
+        })
+        .map(String::as_str)
 }
 
 fn command_not_found(cmd: &str, args: &Vec<String>) -> Result<()> {
     if !io::stdin().is_terminal() {
         process::exit(1);
     }
-    let pkg_name = match find_program(cmd) {
+    let candidates = match find_program(cmd) {
         Result::Err(err) => {
             eprintln!("Error: {err}");
             process::exit(1);
         }
-        Result::Ok(prog_match) => match prog_match {
-            None => {
-                log::debug!("No match");
-                process::exit(1);
-            }
-            Some(pkg_name) => pkg_name,
-        },
+        Result::Ok(candidates) => candidates,
     };
+    let Some(pkg_name) = best_candidate(cmd, &candidates).map(str::to_owned)
+    else {
+        log::debug!("No match");
+        process::exit(1);
+    };
+    // The index maps programs to packages, not to package outputs: a
+    // program shipped in a non-default output (e.g. findutils.locate) is
+    // missing even though its package is installed. Installing another
+    // candidate does not help either, as these are often variants of the
+    // same package with the same outputs (e.g. libuuid & util-linux).
+    let installed = dive::nixpkgs::all_packages_sorted().unwrap_or_default();
+    if let Some(pkg) = installed.iter().find(|p| candidates.contains(&p.name)) {
+        println!(
+            "* {} is provided by the {} package, which is installed, \
+             but not in its default outputs.",
+            cmd,
+            pkg.name.bold()
+        );
+        process::exit(1);
+    }
     print!(
         "* {} does not exist. Install {} package? [y/N] ",
         cmd,
@@ -187,4 +231,46 @@ fn command_not_found(cmd: &str, args: &Vec<String>) -> Result<()> {
         eprintln!("Error: failed to exec {cmd}: {err}");
     }
     process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn best(cmd: &str, candidates: &[&str]) -> Option<String> {
+        let candidates: Vec<String> =
+            candidates.iter().map(|s| s.to_string()).collect();
+        best_candidate(cmd, &candidates).map(str::to_owned)
+    }
+
+    #[test]
+    fn prefers_exact_name() {
+        assert_eq!(
+            best("wget", &["toybox", "u-root-cmds", "wget"]).as_deref(),
+            Some("wget")
+        );
+    }
+
+    #[test]
+    fn prefers_prefix_over_others() {
+        let python3 = [
+            "graalvmPackages.graalpy",
+            "ihaskell",
+            "jupyter",
+            "minimal-bootstrap.python",
+            "python311",
+            "python312",
+        ];
+        assert_eq!(best("python3", &python3).as_deref(), Some("python311"));
+    }
+
+    #[test]
+    fn demotes_nested_and_bundles() {
+        let ifconfig = ["inetutils", "net-tools", "toybox"];
+        assert_eq!(best("ifconfig", &ifconfig).as_deref(), Some("inetutils"));
+        let swapon = ["libuuid", "toybox", "ubase", "util-linux"];
+        assert_eq!(best("swapon", &swapon).as_deref(), Some("util-linux"));
+        assert_eq!(best("x", &["toybox"]).as_deref(), Some("toybox"));
+        assert_eq!(best("x", &[]), None);
+    }
 }
