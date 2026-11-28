@@ -1,13 +1,14 @@
 use std::{
     fs::read_link,
-    io,
+    io::{self, IsTerminal, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
     process::{exit, Command},
 };
 
 use anyhow::{bail, Context, Result};
-use clap::Parser;
+use clap::{error::ErrorKind, CommandFactory, Parser};
+use indicatif::HumanBytes;
 use procfs::process::Process;
 use rustix::{
     process::geteuid,
@@ -40,11 +41,20 @@ struct Args {
     base_img: Option<String>,
 
     /// Container ID
-    container_id: String,
+    #[arg(required_unless_present = "cleanup")]
+    container_id: Option<String>,
 
     /// Command to execute instead of an interactive shell
     #[arg(last = true)]
     command: Vec<String>,
+
+    /// Remove all local files: base image, installed packages, history
+    #[arg(long, conflicts_with_all = ["container_id", "command"])]
+    cleanup: bool,
+
+    /// Do not ask for confirmation (with --cleanup)
+    #[arg(short, long)]
+    yes: bool,
 }
 
 fn get_lead_pid(container_id: &str) -> Option<i32> {
@@ -140,11 +150,118 @@ fn prepare_shell_environment(
     Ok(())
 }
 
+/// What a top-level entry of the state directory holds
+fn describe_state_entry(name: &str) -> &'static str {
+    match name {
+        IMG_DIR => "base image, re-extracted on next run",
+        "rootful" | "rootless" => "installed packages, shell history",
+        _ => "",
+    }
+}
+
+fn confirm(prompt: &str) -> Result<bool> {
+    print!("{prompt} [y/N] ");
+    io::stdout().flush()?;
+    let mut answer = String::new();
+    io::stdin().read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes"))
+}
+
+fn cleanup(args: &Args) -> Result<()> {
+    let state_dir = get_state_dir();
+    let img_dir = get_img_dir(args);
+
+    let mut targets = Vec::new();
+    if img_dir.exists() && !img_dir.starts_with(&state_dir) {
+        targets.push(img_dir);
+    }
+    if state_dir.exists() {
+        targets.push(state_dir.clone());
+    }
+    if targets.is_empty() {
+        println!("Nothing to clean up");
+        return Ok(());
+    }
+
+    let sessions = dive::cleanup::active_sessions(&state_dir);
+    if !sessions.is_empty() {
+        let pids: Vec<String> = sessions.iter().map(i32::to_string).collect();
+        bail!(
+            "dive sessions are still running (PID {}): exit them first",
+            pids.join(", ")
+        );
+    }
+
+    for target in &targets {
+        println!("This will remove {}:", target.display());
+        let mut entries: Vec<_> =
+            target.read_dir()?.filter_map(Result::ok).collect();
+        entries.sort_by_key(|e| e.file_name());
+        for entry in entries {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let size = dive::cleanup::disk_usage(&entry.path());
+            let description = if *target == state_dir {
+                describe_state_entry(&name)
+            } else {
+                ""
+            };
+            println!(
+                "  {name:<10} {:>10}  {description}",
+                HumanBytes(size).to_string()
+            );
+        }
+    }
+
+    if !args.yes {
+        if !io::stdin().is_terminal() {
+            bail!("not a terminal: use --yes to confirm");
+        }
+        if !confirm("Proceed?")? {
+            println!("Aborted");
+            return Ok(());
+        }
+    }
+
+    for target in &targets {
+        if let Err(err) = dive::cleanup::remove_all(target) {
+            if err.kind() == io::ErrorKind::PermissionDenied {
+                bail!(
+                    "could not remove {}: {err}\n\
+                     Some files are owned by root, remove them with:\n  \
+                     sudo rm -rf {}",
+                    target.display(),
+                    target.display()
+                );
+            }
+            return Err(err).with_context(|| {
+                format!("could not remove {}", target.display())
+            });
+        }
+        println!("Removed {}", target.display());
+    }
+    Ok(())
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     init_logging();
 
-    let lead_pid = if let Some(pid) = get_lead_pid(&args.container_id) {
+    // `requires = "cleanup"` would not work: clap counts the default
+    // value of a flag as present
+    if args.yes && !args.cleanup {
+        Args::command()
+            .error(ErrorKind::ArgumentConflict, "--yes requires --cleanup")
+            .exit();
+    }
+    if args.cleanup {
+        return cleanup(&args);
+    }
+    let container_id = args
+        .container_id
+        .clone()
+        .expect("container ID required unless --cleanup");
+
+    let lead_pid = if let Some(pid) = get_lead_pid(&container_id) {
         pid
     } else {
         log::error!("could not find container PID");
@@ -163,7 +280,7 @@ fn main() -> Result<()> {
     if !geteuid().is_root() {
         log::debug!("re-executing with sudo...");
         reexec_with_sudo(
-            &args.container_id,
+            &container_id,
             &args.command,
             lead_pid,
             &img_dir,
@@ -197,7 +314,7 @@ fn main() -> Result<()> {
                 Ok(env) => env,
             };
 
-            let mut shell = Shell::new(&args.container_id);
+            let mut shell = Shell::new(&container_id);
             shell.env(proc_env).command(args.command);
 
             match shell.spawn() {
