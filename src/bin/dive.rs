@@ -180,6 +180,9 @@ fn main() -> Result<()> {
     // Rust code before exec().
     dive::fork::assert_single_threaded();
     match unsafe { fork()? } {
+        // The child inherits a copy of `shared_mount`, and must never drop
+        // it: that would remove the parent's pid file. Only leave this
+        // branch through exit().
         Fork::Child(_) => {
             if let Err(err) = prepare_shell_environment(&shared_mount, lead_pid)
             {
@@ -210,6 +213,10 @@ fn main() -> Result<()> {
         }
         Fork::Parent(child_pid) => {
             let res = wait_for_child(child_pid)?;
+            // exit() skips destructors: drop explicitly to remove the pid
+            // file, or the next session may enter the mount namespace of
+            // an unrelated process reusing the PID
+            drop(shared_mount);
             exit(res);
         }
     }
