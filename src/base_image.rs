@@ -12,10 +12,17 @@ use crate::embedded_image;
 #[cfg(not(feature = "embedded_image"))]
 use crate::image_builder::BaseImageBuilder;
 
-pub fn update_base_image<P>(dest: &Path, image: Option<P>) -> Result<()>
+/// SHA256 of a base image, if known
+type BaseImageHash = Option<Vec<u8>>;
+
+/// Hashes of the installed base image, and of the image to install (the
+/// archive `image`, or the embedded one)
+fn base_image_hashes<P>(
+    dest: &Path,
+    image: Option<&P>,
+) -> Result<(BaseImageHash, BaseImageHash)>
 where
     P: AsRef<Path>,
-    P: std::fmt::Debug,
 {
     let current_sha256 = if fs::exists(dest.join(".base.sha256"))? {
         Some(fs::read(dest.join(".base.sha256"))?.trim_ascii().to_owned())
@@ -24,7 +31,7 @@ where
         None
     };
 
-    let image_sha256 = if let Some(image) = &image {
+    let image_sha256 = if let Some(image) = image {
         Some(
             fs::read(format!("{}.sha256", image.as_ref().display()))?
                 .trim_ascii()
@@ -46,6 +53,28 @@ where
             None
         }
     };
+
+    Ok((current_sha256, image_sha256))
+}
+
+/// Whether `update_base_image` would replace the installed base image
+pub fn base_image_outdated<P>(dest: &Path, image: Option<&P>) -> Result<bool>
+where
+    P: AsRef<Path>,
+{
+    Ok(match base_image_hashes(dest, image)? {
+        (Some(current), Some(image)) => current != image,
+        _ => false,
+    })
+}
+
+pub fn update_base_image<P>(dest: &Path, image: Option<P>) -> Result<()>
+where
+    P: AsRef<Path>,
+    P: std::fmt::Debug,
+{
+    let (current_sha256, image_sha256) =
+        base_image_hashes(dest, image.as_ref())?;
 
     if image_sha256.is_none() {
         if current_sha256.is_none() {
