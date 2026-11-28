@@ -24,12 +24,20 @@ time.
 
 ### Installing from release binary
 
-Download the latest release into `~/.local/bin`:
+Install the latest release (x86_64 or arm64) into `~/.local/bin`, or
+`/usr/local/bin` when run as root:
 ```bash
-mkdir -p ~/.local/bin
-curl -sL https://github.com/raphaelcoeffic/dive/releases/latest/download/dive-x86_64-unknown-linux-musl -o ~/.local/bin/dive
-chmod +x ~/.local/bin/dive
+curl -fsSL https://raw.githubusercontent.com/raphaelcoeffic/dive/main/install.sh | sh
 ```
+
+Run it again to upgrade. To install elsewhere or pin a release, set
+`DIVE_INSTALL_DIR` or `DIVE_VERSION`:
+```bash
+curl -fsSL https://raw.githubusercontent.com/raphaelcoeffic/dive/main/install.sh | DIVE_VERSION=v0.2.7 sh
+```
+
+Or download the binary for your architecture from the
+[releases page](https://github.com/raphaelcoeffic/dive/releases) yourself.
 
 ### Building from source
 
