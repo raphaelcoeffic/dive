@@ -146,6 +146,37 @@ fn find_program(name: &str) -> Result<Vec<String>> {
     Ok(pkgs)
 }
 
+/// Multi-call bundles and library packages: they do provide the program,
+/// but are rarely what one wants to install for it.
+const DEMOTED_PACKAGES: &[&str] =
+    &["klibcShrunk", "libuuid", "toybox", "u-root-cmds", "ubase"];
+
+/// Pick the package to propose for `cmd`, by order of preference:
+/// 1. the package named after the command (wget, ruby),
+/// 2. a package whose name starts with the command (python3 -> python311),
+/// 3. any other top-level package,
+/// 4. nested attributes (graalvmPackages.graalpy) and demoted packages.
+///
+/// Ties keep the index order.
+fn best_candidate<'a>(cmd: &str, candidates: &'a [String]) -> Option<&'a str> {
+    candidates
+        .iter()
+        .min_by_key(|pkg| {
+            if *pkg == cmd {
+                0
+            } else if pkg.contains('.')
+                || DEMOTED_PACKAGES.contains(&pkg.as_str())
+            {
+                3
+            } else if pkg.starts_with(cmd) {
+                1
+            } else {
+                2
+            }
+        })
+        .map(String::as_str)
+}
+
 fn command_not_found(cmd: &str, args: &Vec<String>) -> Result<()> {
     if !io::stdin().is_terminal() {
         process::exit(1);
@@ -157,7 +188,8 @@ fn command_not_found(cmd: &str, args: &Vec<String>) -> Result<()> {
         }
         Result::Ok(candidates) => candidates,
     };
-    let Some(pkg_name) = candidates.first().cloned() else {
+    let Some(pkg_name) = best_candidate(cmd, &candidates).map(str::to_owned)
+    else {
         log::debug!("No match");
         process::exit(1);
     };
@@ -199,4 +231,46 @@ fn command_not_found(cmd: &str, args: &Vec<String>) -> Result<()> {
         eprintln!("Error: failed to exec {cmd}: {err}");
     }
     process::exit(1);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn best(cmd: &str, candidates: &[&str]) -> Option<String> {
+        let candidates: Vec<String> =
+            candidates.iter().map(|s| s.to_string()).collect();
+        best_candidate(cmd, &candidates).map(str::to_owned)
+    }
+
+    #[test]
+    fn prefers_exact_name() {
+        assert_eq!(
+            best("wget", &["toybox", "u-root-cmds", "wget"]).as_deref(),
+            Some("wget")
+        );
+    }
+
+    #[test]
+    fn prefers_prefix_over_others() {
+        let python3 = [
+            "graalvmPackages.graalpy",
+            "ihaskell",
+            "jupyter",
+            "minimal-bootstrap.python",
+            "python311",
+            "python312",
+        ];
+        assert_eq!(best("python3", &python3).as_deref(), Some("python311"));
+    }
+
+    #[test]
+    fn demotes_nested_and_bundles() {
+        let ifconfig = ["inetutils", "net-tools", "toybox"];
+        assert_eq!(best("ifconfig", &ifconfig).as_deref(), Some("inetutils"));
+        let swapon = ["libuuid", "toybox", "ubase", "util-linux"];
+        assert_eq!(best("swapon", &swapon).as_deref(), Some("util-linux"));
+        assert_eq!(best("x", &["toybox"]).as_deref(), Some("toybox"));
+        assert_eq!(best("x", &[]), None);
+    }
 }
