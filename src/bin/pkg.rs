@@ -129,41 +129,53 @@ fn remove_package(name: &str) -> Result<()> {
     dive::nixpkgs::remove_package(name).context("failed to remove package")
 }
 
-fn find_program(name: &str) -> Result<Option<String>> {
+/// All packages providing `name`, in index order (sorted by package name)
+fn find_program(name: &str) -> Result<Vec<String>> {
     let programs = include_bytes!("../assets/programs.csv");
     let mut rdr = csv::Reader::from_reader(programs.as_slice());
     let mut record = csv::StringRecord::new();
+    let mut pkgs = Vec::new();
     while rdr.read_record(&mut record)? {
         debug_assert!(record.len() == 2, "CSV index corrupted");
         match record[0].cmp(name) {
-            std::cmp::Ordering::Equal => {
-                let pkg_name = &record[1];
-                return Ok(Some(pkg_name.to_owned()));
-            }
+            std::cmp::Ordering::Equal => pkgs.push(record[1].to_owned()),
             std::cmp::Ordering::Greater => break,
             _ => continue,
         }
     }
-    Ok(None)
+    Ok(pkgs)
 }
 
 fn command_not_found(cmd: &str, args: &Vec<String>) -> Result<()> {
     if !io::stdin().is_terminal() {
         process::exit(1);
     }
-    let pkg_name = match find_program(cmd) {
+    let candidates = match find_program(cmd) {
         Result::Err(err) => {
             eprintln!("Error: {err}");
             process::exit(1);
         }
-        Result::Ok(prog_match) => match prog_match {
-            None => {
-                log::debug!("No match");
-                process::exit(1);
-            }
-            Some(pkg_name) => pkg_name,
-        },
+        Result::Ok(candidates) => candidates,
     };
+    let Some(pkg_name) = candidates.first().cloned() else {
+        log::debug!("No match");
+        process::exit(1);
+    };
+    // The index maps programs to packages, not to package outputs: a
+    // program shipped in a non-default output (e.g. findutils.locate) is
+    // missing even though its package is installed. Installing another
+    // candidate does not help either, as these are often variants of the
+    // same package with the same outputs (e.g. libuuid & util-linux).
+    let installed = dive::nixpkgs::all_packages_sorted().unwrap_or_default();
+    if let Some(pkg) = installed.iter().find(|p| candidates.contains(&p.name)) {
+        println!(
+            "* {} is provided by the {} package, which is installed, \
+             but not in its default outputs.",
+            cmd,
+            pkg.name.bold()
+        );
+        process::exit(1);
+    }
     print!(
         "* {} does not exist. Install {} package? [y/N] ",
         cmd,
