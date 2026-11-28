@@ -1,9 +1,12 @@
 #!/usr/bin/env bash
 
-excluded_packages="'busybox','fltk','fltk14'"
+# busybox: shadows the real tools
+# fltk*: ships dozens of demo programs with generic names (tree, browser, ...)
+excluded_packages="'busybox'"
 
 sql_filter="system = '$2-linux'"
 sql_filter+=" AND package NOT IN ($excluded_packages)"
+sql_filter+=" AND package NOT LIKE 'fltk%'"
 sql_filter+=" AND name NOT LIKE 'nix%'"
 
 sqlite3 -csv "$1" "SELECT name, package FROM Programs
