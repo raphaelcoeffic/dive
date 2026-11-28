@@ -123,6 +123,19 @@ interactive shell, but without the shell configuration (aliases, etc.).
 Its output can be piped, and `dive` exits with its exit status. For shell
 syntax, use `-- zsh -c '...'`.
 
+### Removing local files
+
+`dive` keeps its base image, the packages installed with `pkg` and the
+shell history in `~/.local/state/dive` (or `$XDG_STATE_HOME/dive`). To
+remove them, e.g. before uninstalling `dive`:
+```bash
+dive --cleanup
+```
+
+It lists what will be removed and asks for confirmation (skip it with
+`--yes`), and refuses to run while a `dive` session is open. The base
+image is re-extracted on the next run.
+
 ## Examples
 
 ```bash
@@ -163,10 +176,6 @@ This project is licensed under the MIT License - see the [LICENSE](LICENSE) file
 
 ## Roadmap
 
-### Short term
-- 🗑️ Add a clean-up command to remove local files
-
-### Coming later
 - 🐳 Support for more container runtimes
 - 🔍 Enhanced inspection tools
 - ⚡ Performance optimizations
