@@ -1,5 +1,5 @@
 use std::{
-    fs::read_link,
+    fs::{read_link, File},
     io::{self, IsTerminal, Write},
     os::unix::process::CommandExt,
     path::{Path, PathBuf},
@@ -11,6 +11,7 @@ use clap::{error::ErrorKind, CommandFactory, Parser};
 use indicatif::HumanBytes;
 use procfs::process::Process;
 use rustix::{
+    fs::{flock, FlockOperation},
     process::geteuid,
     runtime::{fork, Fork},
 };
@@ -242,6 +243,47 @@ fn cleanup(args: &Args) -> Result<()> {
     Ok(())
 }
 
+/// Lock the overlays in `state_dir`: sessions hold the lock while they
+/// join or create the shared mount and write their pid file.
+fn lock_overlays(state_dir: &Path) -> Result<Vec<File>> {
+    let mut locks = Vec::new();
+    for overlay in ["rootful", "rootless"] {
+        let lock_file = state_dir.join(overlay).join("lock");
+        let file = match File::open(&lock_file) {
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            res => res.with_context(|| format!("cannot open {lock_file:?}"))?,
+        };
+        flock(&file, FlockOperation::LockExclusive)
+            .with_context(|| format!("cannot lock {lock_file:?}"))?;
+        locks.push(file);
+    }
+    Ok(locks)
+}
+
+/// Update the base image, unless dive sessions are running: new sessions
+/// join their shared mount, on the current base image, and replacing it
+/// under the mounted overlay would break them.
+fn update_base_image_unless_in_use(
+    img_dir: &Path,
+    state_dir: &Path,
+    base_img: Option<String>,
+) -> Result<()> {
+    // no session may start meanwhile: released when dropped
+    let _locks = lock_overlays(state_dir)?;
+
+    let sessions = dive::cleanup::active_sessions(state_dir);
+    if !sessions.is_empty() && base_image_outdated(img_dir, base_img.as_ref())?
+    {
+        let (n, them) = match sessions.len() {
+            1 => ("1 dive session is".to_owned(), "it exits"),
+            n => (format!("{n} dive sessions are"), "they exit"),
+        };
+        log::warn!("{n} running: base image update postponed until {them}");
+        return Ok(());
+    }
+    update_base_image(img_dir, base_img)
+}
+
 fn main() -> Result<()> {
     let args = Args::parse();
     init_logging();
@@ -270,11 +312,11 @@ fn main() -> Result<()> {
     log::debug!("container PID: {}", lead_pid);
 
     let img_dir = get_img_dir(&args);
+    let state_dir = get_state_dir();
     if !runs_with_sudo() {
-        update_base_image(&img_dir, args.base_img)?;
+        update_base_image_unless_in_use(&img_dir, &state_dir, args.base_img)?;
     }
 
-    let state_dir = get_state_dir();
     let mnt_builder = SharedMountBuilder::new(&state_dir, &img_dir)?;
 
     if !geteuid().is_root() {
