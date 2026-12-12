@@ -24,7 +24,7 @@ use rustix::{
 };
 
 use crate::pid_file::PidFile;
-use crate::{namespaces::get_userns_uid, overlay::OverlayMount};
+use crate::{base_sync, namespaces::get_userns_uid, overlay::OverlayMount};
 
 pub struct SharedMountBuilder {
     state_dir: PathBuf,
@@ -107,6 +107,25 @@ impl SharedMountBuilder {
             let lower_dir = base_dir.join("lower");
             let layers_dir = base_dir.join("layers");
 
+            // new base image since the last session: see base_sync
+            let base_to_sync =
+                base_sync::base_to_sync(&self.base_img, &base_dir);
+            if base_to_sync.is_some() {
+                // before mounting: the upper layer is modified directly
+                match base_sync::restore_base_store_paths(
+                    &self.base_img.join("store"),
+                    &layers_dir.join("upper/store"),
+                ) {
+                    Ok(0) => {}
+                    Ok(n) => log::info!("restored {n} base image store paths"),
+                    Err(err) => {
+                        log::warn!(
+                            "could not restore base image store paths: {err}"
+                        )
+                    }
+                }
+            }
+
             if let Some(id_mapping) = id_mapping {
                 bind_mount_idmapped(&self.base_img, &lower_dir, &id_mapping)?;
                 bind_mount_idmapped(&layers_dir, &layers_dir, &id_mapping)?;
@@ -121,6 +140,23 @@ impl SharedMountBuilder {
             )
             .and_then(|ovl| ovl.mount(&merged_dir))
             .context("could not mount base image")?;
+
+            if let Some(hash) = base_to_sync {
+                // without its own database, the overlay uses the base one
+                let registered = if base_sync::has_own_db(&layers_dir) {
+                    log::info!("registering base image store paths");
+                    base_sync::register_base_paths(&merged_dir)
+                } else {
+                    Ok(())
+                };
+                // on failure, retried with the next session
+                match registered
+                    .and_then(|_| Ok(base_sync::mark_synced(&base_dir, &hash)?))
+                {
+                    Ok(()) => {}
+                    Err(err) => log::warn!("{err:#}"),
+                }
+            }
         }
 
         let pid_file =

@@ -81,10 +81,10 @@ mod tests {
 
     #[test]
     fn counts_threads() {
-        let before = count_threads().unwrap();
         let (tx, rx) = std::sync::mpsc::channel::<()>();
         let thread = std::thread::spawn(move || rx.recv());
-        assert_eq!(count_threads().unwrap(), before + 1);
+        // other tests run in parallel threads: only a lower bound holds
+        assert!(count_threads().unwrap() >= 2);
         drop(tx);
         thread.join().unwrap().unwrap_err();
     }
